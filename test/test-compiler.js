@@ -2,9 +2,11 @@ import { compileMultiFileProject } from './multiFileCompiler.js'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { createRequire } from 'module'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
+const require = createRequire(import.meta.url)
 
 const OUTPUT_DIR = path.join(__dirname, 'output')
 
@@ -15,6 +17,23 @@ const logger = {
   info: (...args) => console.info('[INFO]', ...args)
 }
 
+// 检查是否使用打包后的版本
+const USE_BUNDLED_VERSION = process.env.USE_BUNDLED === 'true'
+
+let compileFn = compileMultiFileProject
+
+if (USE_BUNDLED_VERSION) {
+  // 使用打包后的版本
+  const bundledCode = fs.readFileSync(path.join(__dirname, 'dist', 'vue-compiler-bundle.js'), 'utf-8')
+  const vm = require('vm')
+  const context = vm.createContext({ console, require })
+  vm.runInContext(bundledCode, context)
+  compileFn = context.VueCompiler.compileMultiFileProject
+  console.log('[Test] 使用打包后的编译器版本')
+} else {
+  console.log('[Test] 使用源码编译器版本')
+}
+
 // 模拟真实项目结构，添加 src/ 前缀
 const testNodes = [
   {
@@ -23,7 +42,6 @@ const testNodes = [
     fileType: 'JS',
     fileContent: `import { createApp } from 'vue'
 import App from './App.vue'
-
 const app = createApp(App)
 app.mount('#app')`,
     isEntry: true // 标记 main.js 为入口，因为它包含启动逻辑
@@ -184,7 +202,7 @@ export default {
   }
 ]
 
-async function runTest() {
+function runTest() {
   console.log('========================================')
   console.log('🚀 开始测试 multiFileCompiler.js')
   console.log('========================================\n')
@@ -192,7 +210,7 @@ async function runTest() {
   const startTime = Date.now()
 
   try {
-    const result = await compileMultiFileProject(testNodes, {
+    const result = compileFn(testNodes, {
       logger,
       obfuscate: true // 测试混淆功能
     })
@@ -211,18 +229,27 @@ async function runTest() {
       if (!fs.existsSync(modulesDir)) {
         fs.mkdirSync(modulesDir, { recursive: true })
       }
+      const stylesDir = path.join(OUTPUT_DIR, 'styles')
+      if (!fs.existsSync(stylesDir)) {
+        fs.mkdirSync(stylesDir, { recursive: true })
+      }
 
       // 1. 写入 entry.js
       fs.writeFileSync(path.join(OUTPUT_DIR, 'entry.js'), result.esmModuleCode, 'utf-8')
 
-      // 2. 写入 CSS
-      fs.writeFileSync(path.join(OUTPUT_DIR, 'style.css'), result.compiledCss, 'utf-8')
-
-      // 3. 写入各个模块文件
+      // 2. 写入各个模块文件
       for (const [modulePath, code] of Object.entries(result.modules)) {
         // 将路径中的斜杠转换为下划线，作为文件名 (例如 src/App.vue -> src_App.vue.js)
         const safeFilename = modulePath.replace(/\//g, '_') + '.js'
         fs.writeFileSync(path.join(modulesDir, safeFilename), code, 'utf-8')
+      }
+
+      // 3. 写入各个 CSS 文件（按模块拆分）
+      const cssFiles = []
+      for (const [modulePath, cssCode] of Object.entries(result.styles)) {
+        const safeFilename = modulePath.replace(/\//g, '_') + '.css'
+        fs.writeFileSync(path.join(stylesDir, safeFilename), cssCode, 'utf-8')
+        cssFiles.push(safeFilename)
       }
 
       // 4. 生成 Import Map
@@ -241,12 +268,13 @@ async function runTest() {
       })
 
       // 5. 生成 index.html
+      const cssLinks = cssFiles.map(file => `    <link rel="stylesheet" href="styles/${file}">`).join('\n')
       const htmlContent = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <title>Vue Multi-File Compilation Test</title>
-    <link rel="stylesheet" href="style.css">
+${cssLinks}
     <script type="importmap">
     ${JSON.stringify(importMap, null, 4)}
     </script>
@@ -266,6 +294,7 @@ async function runTest() {
       fs.writeFileSync(path.join(OUTPUT_DIR, 'index.html'), htmlContent, 'utf-8')
       console.log('📊 结果统计:')
       console.log(`   - 模块文件: ${Object.keys(result.modules).length} 个`)
+      console.log(`   - CSS 文件: ${Object.keys(result.styles).length} 个`)
       console.log(`   - 入口路径: ${result.entryPath}`)
       console.log(`\n📂 输出目录: ${OUTPUT_DIR}`)
       console.log('🌐 请在浏览器中打开 output/index.html (需要使用 http-server 或 Live Server)')

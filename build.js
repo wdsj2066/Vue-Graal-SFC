@@ -1,8 +1,10 @@
 import esbuild from 'esbuild'
 import path from 'path'
 import { createRequire } from 'module'
+import { fileURLToPath } from 'url'
 
 const require = createRequire(import.meta.url)
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 console.log('[build] 开始打包多文件 Vue 编译器（Browser Build / GraalVM 版本）...')
 
@@ -22,7 +24,22 @@ const buildConfig = {
     alias: {
         '@vue/compiler-sfc': require.resolve('@vue/compiler-sfc/dist/compiler-sfc.esm-browser.js')
     },
-
+    
+    // 关键修改 3: 强制使用 es-module-lexer 的纯 JS 版本（asm.js），避免 WASM
+    // 通过插件直接替换为绝对路径，绕过 package.json 的 exports 限制
+    plugins: [{
+        name: 'replace-es-module-lexer',
+        setup(build) {
+            build.onResolve({ filter: /^es-module-lexer$/ }, args => {
+                const asmPath = path.join(__dirname, 'node_modules', 'es-module-lexer', 'dist', 'lexer.asm.js')
+                return {
+                    path: asmPath,
+                    external: false
+                }
+            })
+        }
+    }],
+    
     treeShaking: true,
     logLevel: 'info'
 }

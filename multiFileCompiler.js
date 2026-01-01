@@ -10,7 +10,7 @@
 // 引入依赖
 import { compileScript, compileStyle, compileTemplate, parse } from '@vue/compiler-sfc'
 import { minify_sync } from 'terser'
-import { init, parse as parseImports } from 'es-module-lexer'
+import { parse as parseImports } from 'es-module-lexer'
 import MagicString from 'magic-string'
 
 // ==========================================
@@ -52,10 +52,10 @@ function buildVirtualFileSystem(nodes, logger) {
 
 /**
  * 获取入口文件路径
- * 优先使用 main.js，因为只有 main.js 包含 createApp().mount() 副作用
+ * 优先查找 main.js（必须有副作用的入口文件）
  */
 function getEntryPath(vfs, logger) {
-    // 1. 优先查找 main.js（唯一正确的入口，包含 Vue 启动逻辑）
+    // 1. 优先查找 main.js（唯一正确的入口）
     const mainJsCandidates = ['src/main.js', 'main.js', './main.js']
     for (const path of mainJsCandidates) {
         if (vfs[path]) return path
@@ -63,20 +63,13 @@ function getEntryPath(vfs, logger) {
 
     // 2. 查找显式标记为 isEntry 的文件
     for (const [path, file] of Object.entries(vfs)) {
-        if (file.isEntry) return path
+        if (file.isEntry && path.endsWith('.js')) return path
     }
 
-    // 3. 如果没有 main.js，抛出错误（浏览器原生 ESM 需要副作用代码启动 Vue）
-    throw new Error('No main.js found. Browser native ESM requires main.js with createApp().mount() to start Vue.')
+    // 3. 如果找不到 main.js，抛出明确错误
+    throw new Error('No main.js found. A main.js entry file with createApp().mount() is required.')
 }
 
-// ==========================================
-// 2. 路径解析与重写工具
-// ==========================================
-
-function isRelativePath(path) {
-    return path.startsWith('./') || path.startsWith('../')
-}
 
 /**
  * 解析绝对路径
@@ -112,18 +105,100 @@ function findFile(path, vfs) {
 }
 
 /**
+ * 提取代码中的所有 import 语句
+ * 返回 import 语句的完整字符串数组
+ */
+function extractImports(code) {
+    const imports = []
+    const [importSpecifiers] = parseImports(code)
+    
+    for (const imp of importSpecifiers) {
+        imports.push(code.slice(imp.ss, imp.se))
+    }
+    
+    return imports
+}
+
+/**
+ * 合并和去重 import 语句
+ * 将多个 import 语句合并，相同模块的 import 会合并到一个语句中
+ * 
+ * 例如：
+ *   import { a } from 'vue'
+ *   import { b } from 'vue'
+ * 合并为：
+ *   import { a, b } from 'vue'
+ */
+function deduplicateImports(code) {
+    const imports = extractImports(code)
+    if (imports.length === 0) return code
+    
+    const importMap = new Map()
+    
+    for (const imp of imports) {
+        const match = imp.match(/import\s+(.*?)\s+from\s+['"]([^'"]+)['"]/)
+        if (match) {
+            const [, specifiers, module] = match
+            if (!importMap.has(module)) {
+                importMap.set(module, { defaultImport: null, namedImports: [] })
+            }
+            
+            const moduleData = importMap.get(module)
+            
+            if (specifiers.startsWith('{') && specifiers.endsWith('}')) {
+                const namedImport = specifiers.slice(1, -1).trim()
+                if (namedImport) {
+                    moduleData.namedImports.push(namedImport)
+                }
+            } else {
+                moduleData.defaultImport = specifiers
+            }
+        }
+    }
+    
+    const newImports = []
+    for (const [module, data] of importMap.entries()) {
+        const parts = []
+        if (data.defaultImport) {
+            parts.push(data.defaultImport)
+        }
+        if (data.namedImports.length > 0) {
+            parts.push(`{ ${data.namedImports.join(', ')} }`)
+        }
+        newImports.push(`import ${parts.join(', ')} from '${module}'`)
+    }
+    
+    let result = code
+    const importRegex = /import\s+.*?from\s+['"][^'"]+['"]/g
+    result = result.replace(importRegex, '')
+    
+    const firstNonImportLine = result.split('\n').find(line => 
+        line.trim() !== '' && !line.trim().startsWith('//') && !line.trim().startsWith('*')
+    )
+    
+    if (firstNonImportLine) {
+        const index = result.indexOf(firstNonImportLine)
+        result = result.slice(0, index) + newImports.join('\n') + '\n\n' + result.slice(index)
+    } else {
+        result = newImports.join('\n') + '\n\n' + result
+    }
+    
+    return result
+}
+
+/**
  * 解析代码中的所有 import 语句
  * 使用 es-module-lexer 进行准确的词法分析
+ * 支持：import ... from 'x', import type { X } from 'x'
  */
-async function parseAllImports(code) {
-    await init
-    
+function parseAllImports(code) {
     const imports = []
     const [importSpecifiers] = parseImports(code)
     
     for (const imp of importSpecifiers) {
         const module = code.slice(imp.s, imp.e)
         const isRelative = module.startsWith('./') || module.startsWith('../')
+        const isType = imp.d === 1
         
         imports.push({
             module: module,
@@ -131,7 +206,70 @@ async function parseAllImports(code) {
             end: imp.se,
             moduleStart: imp.s,
             moduleEnd: imp.e,
-            isRelative: isRelative
+            isRelative: isRelative,
+            isDynamic: false,
+            isType: isType
+        })
+    }
+    
+    return imports
+}
+
+/**
+ * 解析代码中的所有 re-export 语句
+ * 使用 es-module-lexer 的 exports 信息
+ * 支持：export * from './a', export { foo } from './b'
+ */
+function parseReExports(code) {
+    const reExports = []
+    const [, exportSpecifiers] = parseImports(code)
+    
+    for (const exp of exportSpecifiers) {
+        const module = code.slice(exp.s, exp.e)
+        const isRelative = module.startsWith('./') || module.startsWith('../')
+        
+        reExports.push({
+            module: module,
+            start: exp.ss,
+            end: exp.se,
+            moduleStart: exp.s,
+            moduleEnd: exp.e,
+            isRelative: isRelative,
+            isExport: true
+        })
+    }
+    
+    return reExports
+}
+
+/**
+ * 解析代码中的所有动态导入 import()
+ * 
+ * ⚠️ 限制说明：
+ * - 仅支持字符串字面量：import('./module.js')
+ * - 不支持模板字符串：import(`./${name}.js`)
+ * - 不支持变量：import(modulePath)
+ * - 不支持注释中的 import()（会被误识别）
+ * 
+ * 如果需要更强大的动态 import 支持，建议使用 AST 解析器（如 acorn 或 babel）
+ */
+function parseDynamicImports(code) {
+    const imports = []
+    const dynamicImportRegex = /import\s*\(\s*['"]([^'"]+)['"]\s*\)/g
+    let match
+    
+    while ((match = dynamicImportRegex.exec(code)) !== null) {
+        const module = match[1]
+        const isRelative = module.startsWith('./') || module.startsWith('../')
+        
+        imports.push({
+            module: module,
+            start: match.index,
+            end: match.index + match[0].length,
+            moduleStart: match.index + match[0].indexOf(module),
+            moduleEnd: match.index + match[0].indexOf(module) + module.length,
+            isRelative: isRelative,
+            isDynamic: true
         })
     }
     
@@ -141,10 +279,15 @@ async function parseAllImports(code) {
 /**
  * [关键] 重写相对路径 Import
  * 将 import X from './Comp.vue' 重写为 import X from 'src/Comp.vue'
+ * 将 import('./Comp.vue') 重写为 import('src/Comp.vue')
+ * 将 export * from './a' 重写为 export * from 'src/a'
  * 使用 es-module-lexer + magic-string 进行准确的词法分析和替换
  */
-async function rewriteRelativeImports(code, modulePath, vfs, logger) {
-    const allImports = await parseAllImports(code)
+function rewriteRelativeImports(code, modulePath, vfs, logger) {
+    const staticImports = parseAllImports(code)
+    const dynamicImports = parseDynamicImports(code)
+    const reExports = parseReExports(code)
+    const allImports = [...staticImports, ...dynamicImports, ...reExports]
     const s = new MagicString(code)
 
     for (const imp of allImports) {
@@ -165,7 +308,7 @@ async function rewriteRelativeImports(code, modulePath, vfs, logger) {
 // 3. 依赖图与排序
 // ==========================================
 
-async function buildDependencyGraph(vfs) {
+function buildDependencyGraph(vfs) {
     const graph = {}
     for (const [path, file] of Object.entries(vfs)) {
         const dependencies = []
@@ -179,8 +322,11 @@ async function buildDependencyGraph(vfs) {
         }
 
         if (code) {
-            const imports = await parseAllImports(code)
-            for (const imp of imports) {
+            const imports = parseAllImports(code)
+            const reExports = parseReExports(code)
+            const allImports = [...imports, ...reExports]
+            
+            for (const imp of allImports) {
                 if (imp.isRelative) {
                     const resolved = resolvePath(path, imp.module)
                     const found = findFile(resolved, vfs)
@@ -279,14 +425,19 @@ function compileVueFile(content, filename, options = {}) {
             // templateResult.code 通常包含 "export function render(...) {...}"
             // 我们需要把 import 语句和 render 函数拼接到 esmCode 后面
             
-            // 为了避免 import 冲突，现代浏览器允许重复 import，所以直接拼接是安全的
-            // 但是我们需要把 "export function render" 改成组件的一个属性
+            // ⚠️ 重要：避免 import 冲突
+            // 虽然 90% 场景下现代浏览器允许重复 import，但这不是规范保证
+            // 极端情况下可能导致 tree-shaking 行为不可控
+            // 因此我们在拼接后进行 import 去重
             
             // 技巧：compileTemplate 默认生成 export function render
             // 我们将其替换为 function render，然后在最后挂载到组件上
             const templateCode = templateResult.code.replace('export function render', 'function render')
             
             esmCode += `\n${templateCode}`
+            
+            // 进行 import 去重，确保相同模块的 import 合并到一个语句中
+            esmCode = deduplicateImports(esmCode)
             
             // 标记我们需要挂载 render 函数
             // (这一步会在下面 "注入 __scopeId" 的逻辑中一并处理)
@@ -313,13 +464,20 @@ function compileVueFile(content, filename, options = {}) {
         // 6. 编译 Style
         const styleResults = (descriptor.styles || []).map(style => {
             const compiled = compileStyle({
-                source: style.content || '', filename, id: scopeId, scoped: style.scoped, preprocessLang: style.lang
-            }).code
-            if (compiled.errors && compiled.errors.length) throw new Error(compiled.errors[0].message)
+                source: style.content || '',
+                filename,
+                id: scopeId,
+                scoped: style.scoped,
+                preprocessLang: style.lang
+            })
+            
+            if (compiled.errors && compiled.errors.length) {
+                throw new Error(compiled.errors[0].message)
+            }
             return compiled.code
         })
 
-        return { success: true, esmCode, css: styleResults.join('\n') }
+        return { success: true, esmCode, css: styleResults.join('\n'), scopeId }
     } catch (error) {
         return { success: false, errors: [{ message: error.message }] }
     }
@@ -346,22 +504,13 @@ function obfuscateCode(code, options = {}) {
 
 /**
  * 生成入口代码
- * 采用“引用模式”，不包含具体逻辑，只负责导出或引入入口文件
+ * 永远生成副作用代码，确保 Vue 的 createApp().mount() 被执行
  */
 function generateEntryCode(entryPath) {
-    if (entryPath.endsWith('.js')) {
-        // Main.js 模式：直接执行副作用
-        return `
+    return `
 // Entry: ${entryPath}
 import '${entryPath}'
 `
-    } else {
-        // App.vue 模式：导出组件
-        return `
-// Entry: ${entryPath}
-export { default } from '${entryPath}'
-`
-    }
 }
 
 // ==========================================
@@ -373,7 +522,7 @@ export { default } from '${entryPath}'
  * @param {Array} nodes - 文件节点列表
  * @param {Object} options - 配置项 { logger, obfuscate: boolean }
  */
-async function compileMultiFileProject(nodes, options = {}) {
+function compileMultiFileProject(nodes, options = {}) {
     const logger = options.logger || {
         log: () => { }, error: () => { }, warn: () => { }, info: () => { }
     }
@@ -382,17 +531,14 @@ async function compileMultiFileProject(nodes, options = {}) {
     logger.log('[Compiler] Start Compilation')
 
     try {
-        await init
-        
         const vfs = buildVirtualFileSystem(nodes, logger)
         const entryPath = getEntryPath(vfs, logger)
-        if (!entryPath) throw new Error('No entry file found (App.vue or main.js)')
 
-        const graph = await buildDependencyGraph(vfs)
+        const graph = buildDependencyGraph(vfs)
         const compileOrder = topologicalSort(graph)
 
         const moduleCodeMap = new Map()
-        const allCss = []
+        const styles = {}
         const externalDependencies = new Set()
 
         for (const path of compileOrder) {
@@ -412,14 +558,27 @@ async function compileMultiFileProject(nodes, options = {}) {
                 throw new Error(`Compile error in ${path}: ${result.errors[0].message}`)
             }
 
-            if (result.css) allCss.push(result.css)
+            if (result.css && file.fileType === 'VUE') {
+                styles[path] = result.css
+            }
 
-            const imports = await parseAllImports(result.esmCode)
+            logger.log(`[Compiler] Parsing imports for: ${path}`)
+            logger.log(`[Compiler] ESM Code length: ${result.esmCode.length}`)
+            
+            let imports
+            try {
+                imports = parseAllImports(result.esmCode)
+            } catch (error) {
+                logger.error(`[Compiler] Parse error in ${path}:`, error.message)
+                logger.error(`[Compiler] First 200 chars of code:`, result.esmCode.substring(0, 200))
+                throw new Error(`Parse error in ${path}: ${error.message}`)
+            }
+            
             imports.forEach(imp => {
                 if (!imp.isRelative) externalDependencies.add(imp.module)
             })
 
-            let finalCode = await rewriteRelativeImports(result.esmCode, path, vfs, logger)
+            let finalCode = rewriteRelativeImports(result.esmCode, path, vfs, logger)
 
             if (obfuscateEnabled) {
                 finalCode = obfuscateCode(finalCode, options.obfuscateOptions)
@@ -441,8 +600,8 @@ async function compileMultiFileProject(nodes, options = {}) {
             esmModuleCode: entryCode,
             compiledJs: entryCode,
             modules: modules,
-            compiledCss: allCss.join('\n'),
-            styles: allCss,
+            compiledCss: Object.values(styles).join('\n'),
+            styles: styles,
             externalDependencies: Array.from(externalDependencies),
             entryPath: entryPath
         }
