@@ -18,7 +18,7 @@ const logger = {
 }
 
 // 检查是否使用打包后的版本
-const USE_BUNDLED_VERSION = process.env.USE_BUNDLED === 'true'
+const USE_BUNDLED_VERSION = true
 
 let compileFn = compileMultiFileProject
 
@@ -39,7 +39,7 @@ const testNodes = [
   {
     type: 'FILE',
     path: 'src/main.js', // 入口文件
-    fileType: 'JS',
+    fileType: 'js',
     fileContent: `import { createApp } from 'vue'
 import App from './App.vue'
 const app = createApp(App)
