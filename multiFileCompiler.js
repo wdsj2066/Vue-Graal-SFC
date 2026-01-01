@@ -1,10 +1,25 @@
 /**
- * 多文件 Vue 项目编译器 - 简化方案
- * 将所有相对依赖内联到入口文件中
+ * 多文件 Vue 项目编译器 - Browser Build 版本
+ * 使用 Vue 编译器的浏览器版本，无需 Node.js 依赖
  */
 
-const { compileScript, compileStyle, parse } = require('@vue/compiler-sfc')
-const { minify } = require('terser')
+// 直接引用包名，具体文件由 esbuild 的 alias 决定，保持代码整洁
+import { compileScript, compileStyle, parse } from '@vue/compiler-sfc'
+import { minify_sync } from 'terser'
+
+// --- 辅助工具：纯 JS 哈希函数 (替代 crypto) ---
+function hash(str) {
+    let hash = 5381
+    let i = str.length
+    while (i) {
+        hash = (hash * 33) ^ str.charCodeAt(--i)
+    }
+    return (hash >>> 0).toString(36)
+}
+
+function generateScopeId(filename) {
+    return 'v-' + hash(filename)
+}
 
 /**
  * 从节点列表构建虚拟文件系统
@@ -246,23 +261,27 @@ function compileVueFile(content, filename, options = {}) {
             }
         }
 
+        // 关键：生成 Scope ID
+        const scopeId = generateScopeId(filename)
+        const hasScoped = descriptor.styles.some(s => s.scoped)
+
         // 编译 script 部分（内联模板，确保组件有 render 函数）
         const scriptResult = compileScript(descriptor, {
-            id: filename.replace(/\.[^.]+$/, ''),
+            id: scopeId,
             isProd: options.isProd || false,
             inlineTemplate: true,
+            // 浏览器版本通常不需要 ssr: true，除非你做 SSR
             ssr: options.ssr || false
         })
 
         let compiledScriptCode = scriptResult.content || scriptResult.code || ''
 
-        // 不再过滤 Vue 内部 import，保留它们（因为 render 函数需要这些函数）
         // 编译 style 部分
         const styleResults = (descriptor.styles || []).map(style => {
             const compiled = compileStyle({
                 source: style.content || '',
                 filename,
-                id: filename.replace(/\.[^.]+$/, ''),
+                id: scopeId,
                 scoped: style.scoped,
                 preprocessLang: style.lang
             })
@@ -337,14 +356,14 @@ function rewriteRelativeImports(code, modulePath, vfs, logger) {
 }
 
 /**
- * 使用 terser 混淆/压缩代码
+ * 使用 terser 混淆/压缩代码（同步版本）
  * @param {string} code - 待混淆的代码
  * @param {Object} options - 混淆选项
- * @returns {Promise<string>} 混淆后的代码
+ * @returns {string} 混淆后的代码
  */
-async function obfuscateCode(code, options = {}) {
+function obfuscateCode(code, options = {}) {
     try {
-        const result = await minify(code, {
+        const result = minify_sync(code, {
             // 保持 ESM 语义
             module: true,
             // 不生成 source map
@@ -407,9 +426,9 @@ async function obfuscateCode(code, options = {}) {
  * @param {Object} options.logger - 日志接口 {log, error, warn, info}
  * @param {boolean} options.obfuscate - 是否开启混淆，默认 true
  * @param {Object} options.obfuscateOptions - 混淆选项
- * @returns {Promise<Object>} 编译结果
+ * @returns {Object} 编译结果
  */
-async function compileMultiFileProject(nodes, options = {}) {
+function compileMultiFileProject(nodes, options = {}) {
     const logger = options.logger || {
         log: (...args) => console.log(...args),
         error: (...args) => console.error(...args),
@@ -490,7 +509,7 @@ async function compileMultiFileProject(nodes, options = {}) {
 
             // 混淆代码（默认开启）
             if (obfuscateEnabled) {
-                const obfuscatedCode = await obfuscateCode(rewrittenCode, options.obfuscateOptions)
+                const obfuscatedCode = obfuscateCode(rewrittenCode, options.obfuscateOptions)
                 if (obfuscatedCode !== rewrittenCode) {
                     logger.log(`[multiFileCompiler] ${path} 已混淆`)
                 }
@@ -553,6 +572,6 @@ ${entryCode}
 `
 }
 
-module.exports = {
+export {
     compileMultiFileProject
 }

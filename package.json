@@ -1,7 +1,8 @@
 {
   "name": "multi-file-vue-compiler",
-  "version": "1.0.0",
-  "description": "多文件 Vue 项目编译器 - 适用于 GraalVM JS Context 以及浏览器环境",
+  "version": "2.0.0",
+  "description": "多文件 Vue 项目编译器 - Browser Build 版本，适用于 GraalVM JS Context",
+  "type": "module",
   "main": "dist/bundle.js",
   "scripts": {
     "build": "node build.js",
