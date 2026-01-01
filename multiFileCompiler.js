@@ -314,10 +314,10 @@ function buildDependencyGraph(vfs) {
         const dependencies = []
         let code = ''
 
-        if (file.fileType === 'VUE') {
+        if (file.fileType.toUpperCase() === 'VUE') {
             const match = file.content.match(/<script[^>]*>([\s\S]*?)<\/script>/)
             if (match) code = match[1]
-        } else if (file.fileType === 'JS') {
+        } else if (file.fileType.toUpperCase() === 'JS') {
             code = file.content
         }
 
@@ -546,9 +546,9 @@ function compileMultiFileProject(nodes, options = {}) {
             if (!file || !file.fileType) continue
 
             let result
-            if (file.fileType === 'VUE') {
+            if (file.fileType.toUpperCase() === 'VUE') {
                 result = compileVueFile(file.content, path, options)
-            } else if (file.fileType === 'JS') {
+            } else if (file.fileType.toUpperCase() === 'JS') {
                 result = { success: true, esmCode: file.content, css: '' }
             } else {
                 continue
@@ -558,7 +558,7 @@ function compileMultiFileProject(nodes, options = {}) {
                 throw new Error(`Compile error in ${path}: ${result.errors[0].message}`)
             }
 
-            if (result.css && file.fileType === 'VUE') {
+            if (result.css && file.fileType.toUpperCase() === 'VUE') {
                 styles[path] = result.css
             }
 
