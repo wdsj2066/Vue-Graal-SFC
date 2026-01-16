@@ -1,4 +1,4 @@
-import { compileMultiFileProject } from './multiFileCompiler.js'
+import { compileMultiFileProject } from '../src/multiFileCompiler.js'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -24,7 +24,7 @@ let compileFn = compileMultiFileProject
 
 if (USE_BUNDLED_VERSION) {
   // 使用打包后的版本
-  const bundledCode = fs.readFileSync(path.join(__dirname, 'dist', 'vue-compiler-bundle.js'), 'utf-8')
+  const bundledCode = fs.readFileSync(path.join(__dirname, '..', 'dist', 'vue-compiler-bundle.js'), 'utf-8')
   const vm = require('vm')
   const context = vm.createContext({ console, require })
   vm.runInContext(bundledCode, context)

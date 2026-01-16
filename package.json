@@ -1,12 +1,57 @@
 {
   "name": "multi-file-vue-compiler",
   "version": "2.0.0",
-  "description": "多文件 Vue 项目编译器 - Browser Build 版本，适用于 GraalVM JS Context",
+  "description": "Multi-file Vue project compiler for GraalVM JS Context and browser environments",
   "type": "module",
-  "main": "dist/bundle.js",
+  "main": "src/index.js",
+  "module": "src/index.js",
+  "types": "src/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./src/index.js",
+      "types": "./src/index.d.ts"
+    }
+  },
+  "bin": {
+    "vue-compiler": "./scripts/cli.js"
+  },
+  "files": [
+    "src",
+    "dist",
+    "scripts",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "build": "node build.js",
-    "prebuild": "npm install"
+    "build": "node scripts/build.js",
+    "prebuild": "npm install",
+    "test": "node test/test-compiler.js",
+    "dev": "node test/test-compiler.js",
+    "clean": "node -e \"const fs=require('fs');fs.existsSync('dist')&&fs.rmSync('dist',{recursive:true});fs.existsSync('test/output')&&fs.rmSync('test/output',{recursive:true})\""
+  },
+  "keywords": [
+    "vue",
+    "compiler",
+    "graalvm",
+    "sfc",
+    "single-file-component",
+    "vue3",
+    "browser",
+    "esm",
+    "multi-file"
+  ],
+  "author": "",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": ""
+  },
+  "bugs": {
+    "url": ""
+  },
+  "homepage": "",
+  "engines": {
+    "node": ">=16.0.0"
   },
   "dependencies": {
     "@vue/compiler-sfc": "^3.4.0",

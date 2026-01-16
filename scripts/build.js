@@ -9,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 console.log('[build] 开始打包多文件 Vue 编译器（Browser Build / GraalVM 版本）...')
 
 const buildConfig = {
-    entryPoints: ['multiFileCompiler.js'],
+    entryPoints: ['src/multiFileCompiler.js'],
     bundle: true,
     platform: 'browser', // 核心：浏览器环境，无 Node 依赖
     target: 'es2020',
@@ -31,7 +31,7 @@ const buildConfig = {
         name: 'replace-es-module-lexer',
         setup(build) {
             build.onResolve({ filter: /^es-module-lexer$/ }, args => {
-                const asmPath = path.join(__dirname, 'node_modules', 'es-module-lexer', 'dist', 'lexer.asm.js')
+                const asmPath = path.join(__dirname, '..', 'node_modules', 'es-module-lexer', 'dist', 'lexer.asm.js')
                 return {
                     path: asmPath,
                     external: false
